@@ -4,7 +4,7 @@ const art=id=>`https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/
 const idOf=u=>+u.split('/').filter(Boolean).pop(),nice=s=>s.replace(/-/g,' ');
 const get=async p=>{const r=await fetch(p.startsWith('http')?p:API+p);if(!r.ok)throw Error('not found');return r.json()};
 const store=(k,v)=>{try{if(v===undefined)return JSON.parse(localStorage[k]||'{}');localStorage[k]=JSON.stringify(v)}catch{return{}}};
-let muted=!!store('pref').muted,stream,all;
+let announce=false,muted=!!store('pref').muted,stream,all;
 const beep=(f=660,d=.12)=>{if(muted)return;const a=beep.a||=new AudioContext(),o=a.createOscillator(),g=a.createGain();o.frequency.value=f;g.gain.value=.08;o.connect(g).connect(a.destination);o.start();o.stop(a.currentTime+d)};
 const species=async()=>all||=(await get('pokemon-species?limit=2000')).results.map(s=>({id:idOf(s.url),name:s.name}));
 const card=p=>`<a class="card" href="#/p/${p.id}"><img loading="lazy" src="${art(p.id)}" alt="">#${p.id}<br>${nice(p.name)}</a>`;
@@ -51,6 +51,7 @@ async function detail(key){
  const save=fav=>{const d=store('dex');d[p.id]={id:p.id,name:p.name,date:d[p.id]?.date||Date.now(),fav:fav?!d[p.id]?.fav:d[p.id]?.fav};store('dex',d);beep(990);detail(p.id)};
  $('#save').onclick=()=>save();$('#fav').onclick=()=>save(true);
  $('#say').onclick=()=>{if(muted)return alert('Turn sound on first.');speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(`${nice(p.name)}. The ${genus}. ${types.join(' and ')} type. ${texts.at(-1)||''}`);u.rate=.95;u.pitch=.6;u.lang='en-US';speechSynthesis.speak(u)};
+ if(announce){announce=false;if(!muted)$('#say').click()}
 }
 
 function mine(){
@@ -61,11 +62,11 @@ function mine(){
 }
 
 async function scan(){
- view.innerHTML=`<div class="cam"><video autoplay playsinline muted></video></div><button class="big" id="shot">Identify</button><div class="row"><button id="flip">Switch camera</button><button id="torch" hidden>Flashlight</button><label class="btn">Upload image<input type="file" accept="image/*" hidden></label></div><p id="msg" role="status">Point at a clear picture or toy. The first scan downloads a large model, so use Wi-Fi.</p><div class="grid"></div>`;
- const video=$('video'),msg=$('#msg'),out=$('.grid');let facing='environment',on=false;
+ view.innerHTML=`<div class="cam"><video autoplay playsinline muted></video></div><button class="big" id="shot">Identify</button><div class="row"><button id="flip">Switch camera</button><button id="torch" hidden>Flashlight</button><label class="btn">Upload image<input type="file" accept="image/*" hidden></label></div><p id="msg" role="status">Point at one Pokémon, then tap Identify.</p>`;
+ const video=$('video'),msg=$('#msg');let facing='environment',on=false;
  const open=async()=>{stop();try{const m=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing}});if(!video.isConnected)return m.getTracks().forEach(t=>t.stop());video.srcObject=stream=m;$('#torch').hidden=!m.getVideoTracks()[0].getCapabilities?.().torch}catch(e){msg.textContent=e.name=='NotAllowedError'?'Camera blocked. Allow it in your browser’s site settings, or upload an image.':'No camera available. Upload an image instead.'}};
- const run=async(src,w,h)=>{const c=document.createElement('canvas'),n=Math.min(w,h)*.85;c.width=c.height=336;c.getContext('2d').drawImage(src,(w-n)/2,(h-n)/2,n,n,0,0,336,336);$('#shot').disabled=true;out.innerHTML='';beep(440,.4);
-  try{const top=await identify(c,await species(),t=>msg.textContent=t);msg.textContent='Possible matches, not confirmed. Tap the right one, or try again.';out.innerHTML=top.map(card).join('');beep(880)}catch(e){msg.textContent='Recognition failed ('+e.message+'). Check your connection or search by name.'}$('#shot').disabled=false};
+ const run=async(src,w,h)=>{const c=document.createElement('canvas'),k=Math.min(1,768/Math.max(w,h));c.width=w*k;c.height=h*k;c.getContext('2d').drawImage(src,0,0,c.width,c.height);$('#shot').disabled=true;beep(440,.4);msg.textContent='Analysing…';
+  try{const p=await identify(c,await species());if(!video.isConnected)return;if(p){beep(880);announce=true;location.hash='#/p/'+p.id}else msg.textContent='No Pokémon identified. Move closer, improve the light and scan again.'}catch(e){msg.textContent='Scan failed: '+e.message+'.'}$('#shot').disabled=false};
  $('#shot').onclick=()=>video.videoWidth?run(video,video.videoWidth,video.videoHeight):msg.textContent='Camera is not ready.';
  $('#flip').onclick=()=>{facing=facing=='environment'?'user':'environment';open()};
  $('#torch').onclick=()=>stream.getVideoTracks()[0].applyConstraints({advanced:[{torch:on=!on}]});
