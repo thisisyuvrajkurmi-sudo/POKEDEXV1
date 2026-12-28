@@ -4,7 +4,7 @@ const art=id=>`https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/
 const idOf=u=>+u.split('/').filter(Boolean).pop(),nice=s=>s.replace(/-/g,' ');
 const get=async p=>{const r=await fetch(p.startsWith('http')?p:API+p);if(!r.ok)throw Error('not found');return r.json()};
 const store=(k,v)=>{try{if(v===undefined)return JSON.parse(localStorage[k]||'{}');localStorage[k]=JSON.stringify(v)}catch{return{}}};
-let announce=false,muted=!!store('pref').muted,stream,all;
+let sound,announce=false,muted=!!store('pref').muted,stream,all;
 const beep=(f=660,d=.12)=>{if(muted)return;const a=beep.a||=new AudioContext(),o=a.createOscillator(),g=a.createGain();o.frequency.value=f;g.gain.value=.08;o.connect(g).connect(a.destination);o.start();o.stop(a.currentTime+d)};
 const species=async()=>all||=(await get('pokemon-species?limit=2000')).results.map(s=>({id:idOf(s.url),name:s.name}));
 const card=p=>`<a class="card" href="#/p/${p.id}"><img loading="lazy" src="${art(p.id)}" alt="">#${p.id}<br>${nice(p.name)}</a>`;
@@ -40,7 +40,7 @@ async function detail(key){
  const chips=a=>a.map(([n,m])=>`<span class="type">${n} ×${m}</span>`).join('')||'None';
  const saved=store('dex')[p.id];
  view.innerHTML=`<img class="hero" src="${art(p.id)}" alt="${p.name}"><h2>#${s.id} ${nice(p.name)}</h2><p>${genus}${s.is_legendary?', Legendary':''}${s.is_mythical?', Mythical':''}</p>${types.map(t=>`<span class="type">${t}</span>`).join('')}
- <div class="row"><button id="say">Listen to Pokédex</button><button id="save">${saved?'Saved':'Save to collection'}</button><button id="fav">${saved?.fav?'★ Favourite':'☆ Favourite'}</button></div>
+ <div class="row"><button id="say">Listen to Pokédex</button>${p.cries?.latest?'<button id="cry">Play cry</button>':'<span>No cry available</span>'}${p.cries?.legacy?'<button id="old">Classic cry</button>':''}<button id="save">${saved?'Saved':'Save to collection'}</button><button id="fav">${saved?.fav?'★ Favourite':'☆ Favourite'}</button></div>
  <p>${texts.at(-1)||'No description available.'}</p>
  <p>Height ${p.height/10} m<br>Weight ${p.weight/10} kg<br>Habitat: ${s.habitat?.name||'not recorded'}<br>Gender: ${s.gender_rate<0?'genderless':`${100-s.gender_rate*12.5}% male, ${s.gender_rate*12.5}% female`}<br>Abilities: ${p.abilities.map(a=>nice(a.ability.name)+(a.is_hidden?' (hidden)':'')).join(', ')}</p>
  ${p.stats.map(x=>`<div>${nice(x.stat.name)} ${x.base_stat}<meter max="255" value="${x.base_stat}"></meter></div>`).join('')}
@@ -51,7 +51,10 @@ async function detail(key){
  const save=fav=>{const d=store('dex');d[p.id]={id:p.id,name:p.name,date:d[p.id]?.date||Date.now(),fav:fav?!d[p.id]?.fav:d[p.id]?.fav};store('dex',d);beep(990);detail(p.id)};
  $('#save').onclick=()=>save();$('#fav').onclick=()=>save(true);
  $('#say').onclick=()=>{if(muted)return alert('Turn sound on first.');speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(`${nice(p.name)}. The ${genus}. ${types.join(' and ')} type. ${texts.at(-1)||''}`);u.rate=.95;u.pitch=.6;u.lang='en-US';speechSynthesis.speak(u)};
- if(announce){announce=false;if(!muted)$('#say').click()}
+ const cry=(url,then)=>{if(muted)return alert('Turn sound on first.');speechSynthesis.cancel();sound?.pause();sound=new Audio(url);sound.volume=.6;sound.onended=then||null;sound.play().catch(()=>then?then():alert('This phone could not play the cry.'))};
+ if($('#cry'))$('#cry').onclick=()=>cry(p.cries.latest);
+ if($('#old'))$('#old').onclick=()=>cry(p.cries.legacy);
+ if(announce){announce=false;if(!muted){const talk=()=>{if(location.hash===here)$('#say')?.click()},here=location.hash;p.cries?.latest?cry(p.cries.latest,talk):talk()}}
 }
 
 function mine(){
@@ -62,11 +65,11 @@ function mine(){
 }
 
 async function scan(){
- view.innerHTML=`<div class="cam"><video autoplay playsinline muted></video></div><button class="big" id="shot">Identify</button><div class="row"><button id="flip">Switch camera</button><button id="torch" hidden>Flashlight</button><label class="btn">Upload image<input type="file" accept="image/*" hidden></label></div><p id="msg" role="status">Point at one Pokémon, then tap Identify.</p>`;
+ view.innerHTML=`<div class="cam"><video autoplay playsinline muted></video></div><button class="big" id="shot">Identify</button><div class="row"><button id="flip">Switch camera</button><button id="torch" hidden>Flashlight</button><label class="btn">Upload image<input type="file" accept="image/*" hidden></label></div><p id="msg" role="status">Centre one Pokémon and tap Identify. The first scan downloads about 100 MB.</p>`;
  const video=$('video'),msg=$('#msg');let facing='environment',on=false;
  const open=async()=>{stop();try{const m=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing}});if(!video.isConnected)return m.getTracks().forEach(t=>t.stop());video.srcObject=stream=m;$('#torch').hidden=!m.getVideoTracks()[0].getCapabilities?.().torch}catch(e){msg.textContent=e.name=='NotAllowedError'?'Camera blocked. Allow it in your browser’s site settings, or upload an image.':'No camera available. Upload an image instead.'}};
  const run=async(src,w,h)=>{const c=document.createElement('canvas'),k=Math.min(1,768/Math.max(w,h));c.width=w*k;c.height=h*k;c.getContext('2d').drawImage(src,0,0,c.width,c.height);$('#shot').disabled=true;beep(440,.4);msg.textContent='Analysing…';
-  try{const p=await identify(c,await species());if(!video.isConnected)return;if(p){beep(880);announce=true;location.hash='#/p/'+p.id}else msg.textContent='No Pokémon identified. Move closer, improve the light and scan again.'}catch(e){msg.textContent='Scan failed: '+e.message+'.'}$('#shot').disabled=false};
+  try{const p=await identify(c,t=>msg.textContent=t);if(!video.isConnected)return;if(p){beep(880);announce=true;location.hash='#/p/'+p.id}else msg.textContent='No Pokémon identified. Move closer, improve the light and scan again.'}catch(e){msg.textContent='Scan failed: '+e.message+'.'}$('#shot').disabled=false};
  $('#shot').onclick=()=>video.videoWidth?run(video,video.videoWidth,video.videoHeight):msg.textContent='Camera is not ready.';
  $('#flip').onclick=()=>{facing=facing=='environment'?'user':'environment';open()};
  $('#torch').onclick=()=>stream.getVideoTracks()[0].applyConstraints({advanced:[{torch:on=!on}]});
@@ -75,7 +78,7 @@ async function scan(){
 }
 const stop=()=>stream?.getTracks().forEach(t=>t.stop());
 async function route(){
- stop();speechSynthesis?.cancel();view.oninput=null;scrollTo(0,0);
+ stop();speechSynthesis?.cancel();sound?.pause();view.oninput=null;scrollTo(0,0);
  const[,page,key]=location.hash.split('/');view.innerHTML='Loading…';
  try{await({scan,all:list,mine,p:()=>detail(key)}[page]||home)()}catch{view.innerHTML='Could not load this. Check the spelling or your internet connection, then try again.'}
 }

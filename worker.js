@@ -1,32 +1,29 @@
-const M='Xenova/clip-vit-base-patch32',V='https://dex.local/vectors-v1';
+// On-device recognition: mintucode/pokemon-image-recognition (MIT). No API key.
+const BASE='https://huggingface.co/mintucode/pokemon-image-recognition/resolve/main/';
+const ORT='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
 const say=text=>postMessage({text});
-const unit=a=>{const n=Math.hypot(...a);return a.map(x=>x/n)};
-const progress_callback=p=>{if(p.status==='progress')say(`Downloading ${p.file.split('/').pop()}: ${Math.round(p.progress)}%`)};
-const opt={dtype:'q8',progress_callback};
-let T,vectors,eyes;
-async function textVectors(list){
- const cache=await caches.open('dex-vec').catch(()=>null),hit=await cache?.match(V);
- if(hit){const v=await hit.json();if(v.length===list.length)return v}
- say('Downloading Pokémon name model…');
- const tok=await T.AutoTokenizer.from_pretrained(M,{progress_callback});
- const text=await T.CLIPTextModelWithProjection.from_pretrained(M,opt);
- const v=[];
- for(let i=0;i<list.length;i+=16){say(`Preparing Pokédex (first time only): ${Math.round(i/list.length*100)}%`);
-  const{text_embeds:e}=await text(tok(list.slice(i,i+16).map(p=>`a picture of the pokemon ${p.name.replace(/-/g,' ')}`),{padding:true,truncation:true}));
-  for(const row of e.tolist())v.push(unit(row))}
- await text.dispose(); // free memory before loading the image model
- await cache?.put(V,new Response(JSON.stringify(v))).catch(()=>{});
- return v;
+let ort,session,labels;
+async function download(file){
+ const cache=await caches.open('dex-model').catch(()=>null),hit=await cache?.match(BASE+file);
+ if(hit)return hit.arrayBuffer();
+ const r=await fetch(BASE+file);if(!r.ok)throw Error(`download failed (${r.status})`);
+ const reader=r.body.getReader(),parts=[];let got=0,shown=0;
+ for(;;){const{done,value}=await reader.read();if(done)break;parts.push(value);got+=value.length;
+  if(got-shown>1e6){shown=got;say(`Downloading ${file}: ${Math.round(got/1e6)} MB`)}}
+ const blob=new Blob(parts);
+ await cache?.put(BASE+file,new Response(blob)).catch(()=>{});
+ return blob.arrayBuffer();
 }
-onmessage=async({data:{pixels,list}})=>{try{
+onmessage=async({data:{pixels}})=>{try{
  say('Loading recognition engine…');
- T||=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.5.1');
- vectors||=await textVectors(list);
- if(!eyes){say('Downloading image model…');
-  eyes=[await T.AutoProcessor.from_pretrained(M),await T.CLIPVisionModelWithProjection.from_pretrained(M,opt)]}
+ if(!ort){ort=await import(ORT+'ort.wasm.min.mjs');ort.env.wasm.wasmPaths=ORT;ort.env.wasm.numThreads=1}
+ labels||=JSON.parse(new TextDecoder().decode(await download('labels.json')));
+ if(!session){const model=await download('pokemon_detector.onnx');say('Starting model…');session=await ort.InferenceSession.create(model)}
  say('Analysing…');
- const[proc,vision]=eyes;
- const{image_embeds}=await vision(await proc(new T.RawImage(pixels,336,336,4).rgb()));
- const img=unit(image_embeds.tolist()[0]);
- postMessage({top:vectors.map((v,i)=>({...list[i],score:v.reduce((s,x,j)=>s+x*img[j],0)})).sort((a,b)=>b.score-a.score).slice(0,6)});
+ const x=new Float32Array(3*224*224);
+ for(let i=0;i<224*224;i++)for(let c=0;c<3;c++)x[c*224*224+i]=pixels[i*4+c]/127.5-1;
+ const out=await session.run({pixel_values:new ort.Tensor('float32',x,[1,3,224,224])});
+ const p=out.probs.data;let best=0;for(let i=1;i<p.length;i++)if(p[i]>p[best])best=i;
+ const sure=out.is_pokemon_prob.data[0]>=.5&&p[best]>=.45;
+ postMessage({match:sure?{id:labels[best].form_id}:null});
 }catch(e){postMessage({error:String(e.message||e)})}};
